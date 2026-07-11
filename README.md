@@ -1,16 +1,32 @@
 # GrowEasy · AI-Powered CSV Importer
 
-Import CRM leads from **any** CSV format. Upload a Facebook Leads export, a Google Ads report, another CRM's dump, or a hand-made spreadsheet — the app previews it, and on confirmation an LLM (Google Gemini) intelligently maps the arbitrary columns into GrowEasy's fixed CRM schema.
+Import CRM leads from **any** CSV format — no fixed column names required.
+
+Upload a Facebook Leads export, a Google Ads report, another CRM's dump, or a hand-made spreadsheet. The app shows a preview, and once you confirm, an LLM (Google Gemini) intelligently maps whatever columns the file has into GrowEasy's fixed 15-field CRM schema — with strict, code-enforced business rules on top.
+
+- **Hosted app:** _add URL after deployment_
+- **Tech:** Next.js 16 · React 19 · TypeScript · Tailwind CSS 4 · Node.js · Express · Gemini (`gemini-2.5-flash`) · Docker
+
+---
+
+## Features
+
+- **Upload** — drag & drop or file picker, client-side validation (`.csv`, max 5 MB)
+- **Preview before AI** — the CSV is parsed in the browser and shown in a responsive table (sticky headers, horizontal + vertical scroll). No AI call happens until you confirm.
+- **AI import with live progress** — rows are processed in batches of 20 (3 batches in parallel); progress streams to the UI over Server-Sent Events with a per-batch progress bar
+- **Resilient batching** — failed AI batches retry twice with exponential backoff; a batch that still fails becomes *skipped rows with a reason*, never a failed import
+- **Results view** — summary cards (total / imported / skipped), imported records in full CRM format, skipped rows with skip reasons, and a **Download CSV** export
+- **Robust extraction rules** — enum whitelists, date validation, first-email/phone-wins, contact-less rows skipped (details below)
 
 ## How it works
 
 ```
-┌────────────┐   1. upload + preview (client-side, no AI)   ┌────────────────┐
+┌────────────┐  1. upload + preview (client-side, no AI)    ┌────────────────┐
 │  Next.js   │ ───────────────────────────────────────────▶ │    Express     │
-│  frontend  │   2. Confirm → POST /api/import (multipart)  │    backend     │
+│  frontend  │  2. Confirm → POST /api/import (multipart)   │    backend     │
 │            │ ◀─────────────────────────────────────────── │                │
-└────────────┘   3. SSE stream: progress per batch,         └───────┬────────┘
-                    then the final result                           │ batches of 20,
+└────────────┘  3. SSE stream: progress per batch,          └───────┬────────┘
+                   then the final result                            │ batches of 20,
                                                                     │ concurrency 3,
                                                                     │ retry w/ backoff
                                                               ┌─────▼──────┐
@@ -20,82 +36,96 @@ Import CRM leads from **any** CSV format. Upload a Facebook Leads export, a Goog
                                                               └────────────┘
 ```
 
-1. **Upload** — drag & drop or file picker (.csv, max 5 MB).
-2. **Preview** — the CSV is parsed **in the browser** (papaparse) and shown in a scrollable, sticky-header table. No AI runs yet.
-3. **Confirm Import** — the file is sent to the backend, which parses it, chunks rows into batches of 20, and sends each batch to Gemini with a **structured-output JSON schema**. Batches run 3-at-a-time; failed batches retry twice with backoff. Progress streams back over **Server-Sent Events**.
-4. **Results** — imported records (all 15 CRM fields), skipped rows with reasons, summary counts, and a **Download CSV** export in GrowEasy CRM format.
-
 ### Extraction guarantees (enforced in code, not just prompted)
 
-The model is prompted with detailed mapping rules, but the backend **re-validates every record** (`backend/src/services/validation.service.ts`):
+The model receives detailed mapping rules, but the backend **re-validates every record** in `backend/src/services/validation.service.ts` — the AI is never blindly trusted:
 
-- `crm_status` ∈ `GOOD_LEAD_FOLLOW_UP | DID_NOT_CONNECT | BAD_LEAD | SALE_DONE`, else blanked
-- `data_source` ∈ `leads_on_demand | meridian_tower | eden_park | varah_swamy | sarjapur_plots`, else blanked
-- `created_at` must satisfy `new Date(created_at)`, else blanked
-- Rows with **neither email nor mobile are skipped** (with a reason shown in the UI)
-- Every value is flattened to a single line (`\n` escaped) so exported CSVs stay valid
-- Rows the model drops are surfaced as skipped — never silently lost
+| Rule | Enforcement |
+|------|-------------|
+| `crm_status` ∈ `GOOD_LEAD_FOLLOW_UP · DID_NOT_CONNECT · BAD_LEAD · SALE_DONE` | blanked if anything else |
+| `data_source` ∈ `leads_on_demand · meridian_tower · eden_park · varah_swamy · sarjapur_plots` | blanked if no confident match |
+| `created_at` must be valid for JS `new Date(created_at)` | blanked if not parseable |
+| Rows with **neither email nor mobile** | skipped, with the reason shown in the UI |
+| Multiple emails / phone numbers | first one wins; the rest are appended to `crm_note` as `Alt email:` / `Alt phone:` |
+| CSV compatibility | every value flattened to a single line (`\n` escaped), so exports stay valid CSVs |
+| Rows the model drops or mangles | surfaced as skipped — never silently lost |
 
 ### Prompt-engineering approach
 
-See `backend/src/prompts/extraction.prompt.ts`. Key ideas:
+The extraction prompt lives in `backend/src/prompts/extraction.prompt.ts`. Key ideas:
 
-- **Semantic mapping, not name matching** — the prompt teaches the model what each CRM field *means* and gives realistic aliases (e.g. `assigned_to`/`agent` → `lead_owner`), so unseen column names still map correctly.
+- **Semantic mapping, not name matching** — the prompt teaches the model what each CRM field *means* and gives realistic aliases (`assigned_to`/`agent` → `lead_owner`, `created_time`/`enquiry date` → `created_at`), so column names it has never seen still map correctly.
 - **Meaning-based enum mapping** — source statuses like "not picking" or "booked" map onto the fixed status enum by intent; ambiguous values are left blank and the original text is preserved in `crm_note`.
-- **First-wins + overflow to `crm_note`** — extra emails/phones and useful unmapped columns (budget, campaign, raw status) are appended to `crm_note` as labelled entries, so no data is lost.
-- **Anti-hallucination rules** — "never invent values; unknown = empty string", temperature 0, and a strict `responseSchema` so output shape is guaranteed.
+- **First-wins + overflow to `crm_note`** — extra emails/phones and useful unmapped columns (budget, campaign, ad set, raw status) are appended to `crm_note` as labelled entries, so no data is lost.
+- **Anti-hallucination rules** — "never invent values; unknown = empty string", temperature 0, and a strict Gemini `responseSchema` (structured output) so the output shape is guaranteed.
 - **Stable row identity** — each row is tagged with a `row_index` the model must echo back, so results always map to their source rows even if the model reorders or drops rows.
 
-## Tech stack
+---
 
-| Layer    | Tech |
-|----------|------|
-| Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4 |
-| Backend  | Node.js, Express, TypeScript, multer, papaparse |
-| AI       | Google Gemini (`gemini-2.5-flash`) via `@google/genai`, structured output |
-| Infra    | Docker + docker-compose; deployable to Vercel (frontend) + Render/Railway (backend) |
+## Getting started
 
-## Local setup
+### 0. Prerequisites & one-time setup
 
-Prerequisites: Node.js ≥ 20 and a Gemini API key (free at [Google AI Studio](https://aistudio.google.com/apikey)).
+- Node.js ≥ 20 (for local dev) **or** Docker (for containerized run)
+- A free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
+
+Create the env file — **this single file is used by both run modes**:
 
 ```bash
-# 1. Backend
-cd backend
-npm install
-cp .env.example .env        # then put your GEMINI_API_KEY in .env
-npm run dev                 # http://localhost:4000
-
-# 2. Frontend (new terminal)
-cd frontend
-npm install
-npm run dev                 # http://localhost:3000
+cp backend/.env.example backend/.env
+# open backend/.env and set GEMINI_API_KEY=<your key>
 ```
 
-Open http://localhost:3000 and try the files in `samples/`.
+### Option A — Run locally (dev mode)
+
+```bash
+# Terminal 1 — backend  → http://localhost:4000
+cd backend
+npm install
+npm run dev
+
+# Terminal 2 — frontend → http://localhost:3000
+cd frontend
+npm install
+npm run dev
+```
+
+Open **http://localhost:3000** and try the files in [`samples/`](samples/).
+
+### Option B — Run with Docker
+
+```bash
+docker compose up --build
+# frontend → http://localhost:3000
+# backend  → http://localhost:4000
+```
+
+Compose reads `backend/.env` via `env_file` — no extra configuration needed. There is intentionally **no root-level `.env`**: `backend/.env` is the single source of truth for secrets in both run modes.
 
 ### Environment variables
 
-| Variable | Where | Description |
-|----------|-------|-------------|
-| `GEMINI_API_KEY` | backend | **Required.** Google AI Studio API key |
-| `GEMINI_MODEL` | backend | Optional, defaults to `gemini-2.5-flash` |
-| `PORT` | backend | Optional, defaults to `4000` |
-| `FRONTEND_ORIGIN` | backend | Optional CORS allowlist (comma-separated), defaults to `*` |
-| `NEXT_PUBLIC_API_URL` | frontend | Backend URL, defaults to `http://localhost:4000` |
+All backend variables live in `backend/.env` (see `backend/.env.example`):
 
-## Docker
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `GEMINI_API_KEY` | **yes** | — | Google AI Studio API key |
+| `GEMINI_MODEL` | no | `gemini-2.5-flash` | Gemini model used for extraction |
+| `PORT` | no | `4000` | Backend port |
+| `FRONTEND_ORIGIN` | no | `*` | CORS allowlist (comma-separated) |
 
-```bash
-GEMINI_API_KEY=your_key docker compose up --build
-# frontend → http://localhost:3000, backend → http://localhost:4000
-```
+Frontend (only needed when the backend isn't on `http://localhost:4000`):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NEXT_PUBLIC_API_URL` | `http://localhost:4000` | Backend base URL, baked in at build time |
+
+---
 
 ## API
 
 ### `POST /api/import`
 
-Multipart form upload, field `file` (a .csv, ≤ 5 MB). Responds with an SSE stream:
+Multipart form upload, field `file` (a `.csv`, ≤ 5 MB). Responds with a Server-Sent Events stream:
 
 | Event | Payload |
 |-------|---------|
@@ -104,44 +134,59 @@ Multipart form upload, field `file` (a .csv, ≤ 5 MB). Responds with an SSE str
 | `complete` | `{ imported: CrmRecord[], skipped: [{ rowIndex, raw, reason }], summary: { totalRows, totalImported, totalSkipped } }` |
 | `error` | `{ message }` |
 
+`CrmRecord` contains the 15 GrowEasy CRM fields: `created_at, name, email, country_code, mobile_without_country_code, company, city, state, country, lead_owner, crm_status, crm_note, data_source, possession_time, description`.
+
 ### `GET /health`
 
-Returns `{ "status": "ok" }` — used for platform health checks.
+Returns `{ "status": "ok" }` — used by Docker/platform health checks.
+
+---
 
 ## Sample data
 
-`samples/` contains four fixtures exercising different real-world shapes:
+[`samples/`](samples/) contains four fixtures exercising different real-world shapes:
 
-- `facebook-leads.csv` — FB-export style headers (`created_time`, `full_name`, campaign columns)
-- `google-ads.csv` — split first/last name, `DD/MM/YYYY` dates, combined "City, State" column, free-text statuses
-- `messy.csv` — multiple phones/emails per cell, embedded newlines, inconsistent dates, a row with no contact info (skipped), fuzzy project names
-- `crm-standard.csv` — already in GrowEasy format (round-trip sanity check)
+| File | What it exercises |
+|------|-------------------|
+| `facebook-leads.csv` | FB-export headers (`created_time`, `full_name`), campaign → `data_source` mapping, phone splitting |
+| `google-ads.csv` | Split first/last names, `DD/MM/YYYY` dates, combined "City, State" column, free-text statuses, a contact-less row (skipped) |
+| `messy.csv` | Multiple phones/emails per cell, embedded newlines, inconsistent date formats, fuzzy project names, junk rows |
+| `crm-standard.csv` | Already in GrowEasy format — round-trip sanity check |
+
+---
 
 ## Project structure
 
 ```
-backend/src/
-  index.ts, app.ts            # bootstrap + express wiring
-  routes/import.route.ts      # multer upload config
-  controllers/import.controller.ts  # SSE orchestration
-  services/csv.service.ts     # CSV → row objects
-  services/ai-mapper.service.ts     # batching, concurrency, retry
-  services/validation.service.ts    # business-rule enforcement
-  lib/gemini.ts               # client + structured-output schema
-  prompts/extraction.prompt.ts      # the extraction system prompt
-  types/crm.ts                # shared domain types
-frontend/src/
-  app/page.tsx                # Upload → Preview → AI Import → Results stepper
-  components/                 # FileDropzone, DataTable, PreviewStep, ImportProgress, ResultsStep
-  hooks/useImport.ts          # SSE consumption over fetch streams
-  lib/parseCsv.ts             # client-side preview parsing
+backend/
+  api/index.ts                # Vercel serverless entry (wraps the same Express app)
+  src/
+    index.ts, app.ts          # local bootstrap + express wiring
+    routes/import.route.ts    # multer upload config (5 MB, .csv only)
+    controllers/import.controller.ts   # SSE orchestration
+    services/csv.service.ts   # CSV buffer → header-keyed row objects
+    services/ai-mapper.service.ts      # batching, concurrency, retry
+    services/validation.service.ts     # business-rule enforcement
+    lib/gemini.ts             # Gemini client + structured-output schema
+    prompts/extraction.prompt.ts       # the extraction system prompt
+    types/crm.ts              # shared domain types
+frontend/
+  src/
+    app/page.tsx              # Upload → Preview → AI Import → Results stepper
+    components/               # FileDropzone, DataTable, PreviewStep, ImportProgress, ResultsStep
+    hooks/useImport.ts        # SSE consumption over fetch streams
+    lib/parseCsv.ts           # client-side preview parsing
+samples/                      # test CSV fixtures
+docker-compose.yml            # full stack: backend + frontend
 ```
 
-## Deployment (Vercel, two projects from one repo)
+---
 
-- **Backend**: create a Vercel project with root directory `backend`. `backend/api/index.ts` wraps the same Express app as a serverless function (`backend/vercel.json` routes all paths to it, `maxDuration: 300`). Env vars: `GEMINI_API_KEY`, `FRONTEND_ORIGIN=<frontend url>`.
-- **Frontend**: create a second Vercel project with root directory `frontend`. Env var: `NEXT_PUBLIC_API_URL=<backend url>`.
+## Deployment
 
-> Note: Vercel serverless functions cap request bodies at ~4.5 MB, slightly below the app's 5 MB upload limit. For full 5 MB support use Render/Railway for the backend instead (build `npm install && npm run build`, start `npm start`, health check `/health`).
+**Vercel (both projects from one repo):**
 
-Alternative: **Render (backend) + Vercel (frontend)** — works unchanged with the same env vars.
+1. **Backend** — Vercel project with root directory `backend`. `backend/api/index.ts` exposes the Express app as a serverless function (`backend/vercel.json` routes all paths to it, `maxDuration: 300`). Env vars: `GEMINI_API_KEY`, `FRONTEND_ORIGIN=<frontend URL>`.
+2. **Frontend** — second Vercel project with root directory `frontend`. Env var: `NEXT_PUBLIC_API_URL=<backend URL>`.
+
+> Note: Vercel serverless functions cap request bodies at ~4.5 MB, slightly below the app's 5 MB upload limit. For full 5 MB support, deploy the backend to Render/Railway instead: build `npm install && npm run build`, start `npm start`, health check path `/health` — same env vars.
