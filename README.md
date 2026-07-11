@@ -36,6 +36,43 @@ Upload a Facebook Leads export, a Google Ads report, another CRM's dump, or a ha
                                                               └────────────┘
 ```
 
+### Setup
+
+**Prerequisites:** Node.js ≥ 20 (for local dev) **or** Docker (for containerized run), plus a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
+
+Create the env file — **this single file is used by both run modes**:
+
+```bash
+cp backend/.env.example backend/.env
+# open backend/.env and set GEMINI_API_KEY=<your key>
+```
+
+#### Option A — Run locally (dev mode)
+
+```bash
+# Terminal 1 — backend  → http://localhost:4000
+cd backend
+npm install
+npm run dev
+
+# Terminal 2 — frontend → http://localhost:3000
+cd frontend
+npm install
+npm run dev
+```
+
+Open **http://localhost:3000** and try the files in [`samples/`](samples/).
+
+#### Option B — Run with Docker
+
+```bash
+docker compose up --build
+# frontend → http://localhost:3000
+# backend  → http://localhost:4000
+```
+
+Compose reads `backend/.env` via `env_file` — no extra configuration needed. There is intentionally **no root-level `.env`**: `backend/.env` is the single source of truth for secrets in both run modes.
+
 ### Extraction guarantees (enforced in code, not just prompted)
 
 The model receives detailed mapping rules, but the backend **re-validates every record** in `backend/src/services/validation.service.ts` — the AI is never blindly trusted:
@@ -62,47 +99,7 @@ The extraction prompt lives in `backend/src/prompts/extraction.prompt.ts`. Key i
 
 ---
 
-## Getting started
-
-### 0. Prerequisites & one-time setup
-
-- Node.js ≥ 20 (for local dev) **or** Docker (for containerized run)
-- A free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
-
-Create the env file — **this single file is used by both run modes**:
-
-```bash
-cp backend/.env.example backend/.env
-# open backend/.env and set GEMINI_API_KEY=<your key>
-```
-
-### Option A — Run locally (dev mode)
-
-```bash
-# Terminal 1 — backend  → http://localhost:4000
-cd backend
-npm install
-npm run dev
-
-# Terminal 2 — frontend → http://localhost:3000
-cd frontend
-npm install
-npm run dev
-```
-
-Open **http://localhost:3000** and try the files in [`samples/`](samples/).
-
-### Option B — Run with Docker
-
-```bash
-docker compose up --build
-# frontend → http://localhost:3000
-# backend  → http://localhost:4000
-```
-
-Compose reads `backend/.env` via `env_file` — no extra configuration needed. There is intentionally **no root-level `.env`**: `backend/.env` is the single source of truth for secrets in both run modes.
-
-### Environment variables
+## Environment variables
 
 All backend variables live in `backend/.env` (see `backend/.env.example`):
 
