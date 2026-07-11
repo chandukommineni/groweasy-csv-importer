@@ -4,7 +4,8 @@ Import CRM leads from **any** CSV format — no fixed column names required.
 
 Upload a Facebook Leads export, a Google Ads report, another CRM's dump, or a hand-made spreadsheet. The app shows a preview, and once you confirm, an LLM (Google Gemini) intelligently maps whatever columns the file has into GrowEasy's fixed 15-field CRM schema — with strict, code-enforced business rules on top.
 
-- **Hosted app:** _add URL after deployment_
+- **Hosted app:** https://groweasy-csv-importer-wm7n.vercel.app
+- **Backend API:** https://groweasy-csv-importer-two-fawn.vercel.app ([health](https://groweasy-csv-importer-two-fawn.vercel.app/health))
 - **Tech:** Next.js 16 · React 19 · TypeScript · Tailwind CSS 4 · Node.js · Express · Gemini (`gemini-2.5-flash`) · Docker
 
 ---
@@ -141,10 +142,11 @@ Returns `{ "status": "ok" }` — used by Docker/platform health checks.
 
 ## Sample data
 
-[`samples/`](samples/) contains four fixtures exercising different real-world shapes:
+[`samples/`](samples/) contains ready-to-upload fixtures exercising different real-world shapes — see [`samples/README.md`](samples/README.md) for a row-by-row guide:
 
 | File | What it exercises |
 |------|-------------------|
+| `demo.csv` | **Start here** — one small file demonstrating every extraction behavior (status mapping, multi-email/phone, skips, fuzzy project names) |
 | `facebook-leads.csv` | FB-export headers (`created_time`, `full_name`), campaign → `data_source` mapping, phone splitting |
 | `google-ads.csv` | Split first/last names, `DD/MM/YYYY` dates, combined "City, State" column, free-text statuses, a contact-less row (skipped) |
 | `messy.csv` | Multiple phones/emails per cell, embedded newlines, inconsistent date formats, fuzzy project names, junk rows |
