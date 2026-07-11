@@ -137,7 +137,11 @@ frontend/src/
   lib/parseCsv.ts             # client-side preview parsing
 ```
 
-## Deployment
+## Deployment (Vercel, two projects from one repo)
 
-- **Backend → Render**: new Web Service from this repo, root dir `backend`, build `npm install && npm run build`, start `npm start`, env vars `GEMINI_API_KEY` + `FRONTEND_ORIGIN=<your vercel url>`. Health check path `/health`.
-- **Frontend → Vercel**: import the repo, root dir `frontend`, env var `NEXT_PUBLIC_API_URL=<your render url>`.
+- **Backend**: create a Vercel project with root directory `backend`. `backend/api/index.ts` wraps the same Express app as a serverless function (`backend/vercel.json` routes all paths to it, `maxDuration: 300`). Env vars: `GEMINI_API_KEY`, `FRONTEND_ORIGIN=<frontend url>`.
+- **Frontend**: create a second Vercel project with root directory `frontend`. Env var: `NEXT_PUBLIC_API_URL=<backend url>`.
+
+> Note: Vercel serverless functions cap request bodies at ~4.5 MB, slightly below the app's 5 MB upload limit. For full 5 MB support use Render/Railway for the backend instead (build `npm install && npm run build`, start `npm start`, health check `/health`).
+
+Alternative: **Render (backend) + Vercel (frontend)** — works unchanged with the same env vars.
